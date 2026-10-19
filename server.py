@@ -87,6 +87,48 @@ def _adf_paragraphs(text: str | None) -> list[dict]:
     return blocks
 
 
+def _adf_to_text(node) -> str:
+    """Flatten an ADF node (or whole document) to readable plain text.
+
+    Recursive, so content nested inside lists, tables, quotes and panels —
+    which a flat one-level walk silently drops — is preserved. Comments use
+    these structures far more than descriptions do.
+    """
+    if node is None:
+        return ""
+    if isinstance(node, list):
+        return "".join(_adf_to_text(child) for child in node)
+    if not isinstance(node, dict):
+        return str(node)
+
+    node_type = node.get("type")
+    attrs = node.get("attrs") or {}
+
+    if node_type == "text":
+        return node.get("text", "")
+    if node_type == "hardBreak":
+        return "\n"
+    if node_type == "mention":
+        return "@" + (attrs.get("text") or attrs.get("displayName") or "")
+    if node_type == "emoji":
+        return attrs.get("text") or attrs.get("shortName") or ""
+    if node_type == "inlineCard":
+        return attrs.get("url") or ""
+    if node_type in ("media", "mediaInline"):
+        name = attrs.get("alt") or attrs.get("__fileName") or "file"
+        return f"\n[attachment: {name} (mediaId={attrs.get('id')})]\n"
+
+    inner = _adf_to_text(node.get("content", []))
+
+    if node_type == "listItem":
+        return "- " + inner.strip() + "\n"
+    if node_type in ("paragraph", "heading", "blockquote", "codeBlock", "tableRow"):
+        return inner + "\n"
+    if node_type in ("tableCell", "tableHeader"):
+        return inner.strip() + " | "
+    return inner
+
+
 def _client() -> httpx.Client:
     return httpx.Client(
         base_url=JIRA_URL,
@@ -182,6 +224,67 @@ def read_issue(issue_key: str) -> str:
         "transitions": transitions,
     }
     return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def read_comments(issue_key: str, max_results: int = 50) -> str:
+    """Read the comments on a Jira issue, oldest first.
+
+    Returns each comment's author, timestamps and body as plain text (ADF
+    flattened). Use this to see QA test results, questions and discussion
+    that read_issue does not return.
+
+    Args:
+        issue_key: The issue key, e.g. 'TSP-123'
+        max_results: Maximum number of comments to return (default 50).
+    """
+    with _client() as client:
+        resp = client.get(
+            f"/rest/api/3/issue/{issue_key}/comment",
+            params={"maxResults": max_results, "orderBy": "created"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        # Images/videos pasted into a comment become issue attachments; list
+        # them (filename + authenticated download URL) so a screenshot a
+        # comment references by [attachment: ...] can actually be fetched.
+        aresp = client.get(
+            f"/rest/api/3/issue/{issue_key}", params={"fields": "attachment"}
+        )
+        aresp.raise_for_status()
+        attach_field = (aresp.json().get("fields") or {}).get("attachment") or []
+
+    comments = []
+    for c in data.get("comments", []):
+        comments.append({
+            "id": c.get("id"),
+            "author": (c.get("author") or {}).get("displayName"),
+            "created": c.get("created"),
+            "updated": c.get("updated"),
+            "body": _adf_to_text(c.get("body")).strip(),
+        })
+
+    attachments = [
+        {
+            "id": a.get("id"),
+            "filename": a.get("filename"),
+            "mimeType": a.get("mimeType"),
+            "size": a.get("size"),
+            "url": a.get("content"),
+        }
+        for a in attach_field
+    ]
+
+    return json.dumps(
+        {
+            "total": data.get("total", len(comments)),
+            "comments": comments,
+            "attachments": attachments,
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
 
 
 @mcp.tool()
