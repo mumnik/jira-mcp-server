@@ -10,6 +10,7 @@ A lightweight Jira MCP server for Claude Code, built with [FastMCP](https://gith
 - **my_open_issues** - Shortcut for unresolved issues assigned to you
 - **add_comment** - Add a comment to an issue
 - **transition_issue** - Change issue status (e.g. move to "In Progress", "Done")
+- **assign_issue** - Change the assignee (a name, "me" or "none")
 
 ## Setup
 

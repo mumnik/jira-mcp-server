@@ -452,6 +452,68 @@ def update_issue(
 
 
 @mcp.tool()
+def assign_issue(issue_key: str, assignee: str) -> str:
+    """Change the assignee of an existing Jira issue.
+
+    If the name does not match exactly one person, nothing is changed and the
+    matching people are returned.
+
+    Args:
+        issue_key: The issue key, e.g. 'TSP-123'
+        assignee: 'me' for the user this server is connected as, 'none' to
+            unassign, otherwise a display name, or part of one
+    """
+    wanted = assignee.strip()
+    if not wanted:
+        raise ValueError("assignee is empty: pass a name, 'me' or 'none'.")
+
+    def failed(resp: httpx.Response) -> str:
+        return json.dumps({"error": resp.status_code, "body": resp.text}, indent=2)
+
+    with _client() as client:
+        if wanted.lower() == "none":
+            user = None
+        elif wanted.lower() == "me":
+            resp = client.get("/rest/api/3/myself")
+            if resp.status_code >= 400:
+                return failed(resp)
+            user = resp.json()
+        else:
+            resp = client.get(
+                "/rest/api/3/user/assignable/search",
+                params={"issueKey": issue_key, "query": wanted, "maxResults": 20},
+            )
+            if resp.status_code >= 400:
+                return failed(resp)
+            users = resp.json()
+            exact = [
+                u for u in users
+                if u.get("displayName", "").casefold() == wanted.casefold()
+            ]
+            matches = exact or users
+            if len(matches) != 1:
+                return json.dumps({
+                    "error": "Nothing changed: the name must match exactly one person "
+                             "who can be assigned to this issue",
+                    "matches": [u.get("displayName") for u in matches],
+                }, indent=2, ensure_ascii=False)
+            user = matches[0]
+
+        resp = client.put(
+            f"/rest/api/3/issue/{issue_key}/assignee",
+            json={"accountId": user["accountId"] if user else None},
+        )
+        if resp.status_code >= 400:
+            return failed(resp)
+
+    return json.dumps({
+        "key": issue_key,
+        "assignee": user.get("displayName") if user else None,
+        "url": f"{JIRA_URL}/browse/{issue_key}",
+    }, indent=2, ensure_ascii=False)
+
+
+@mcp.tool()
 def add_comment(issue_key: str, comment: str, allow_cyrillic: bool = False) -> str:
     """Add a comment to a Jira issue. The comment MUST be in English.
 
